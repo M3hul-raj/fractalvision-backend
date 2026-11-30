@@ -53,7 +53,6 @@ IMAGES = [
 
 def main():
     print(f"Supabase URL: {SUPABASE_URL}")
-    print(f"Service key:  ...{SUPABASE_SERVICE_KEY[-12:]}")
     print(f"Bucket:       {BUCKET}")
     print(f"Images:       {len(IMAGES)}")
     print("-" * 60)
