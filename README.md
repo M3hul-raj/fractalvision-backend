@@ -93,7 +93,7 @@ pytest tests/ -v   # 51 unit/API tests (+ 1 live Postgres migration test when DA
 
 ## Client-Side WASM Benchmark Summary
 
-The companion frontend includes a reproducible JS-vs-WASM box-counting benchmark (`npm run benchmark` in `fractalvision-frontend`). On `1024×1024` fractal fixtures (10 warm-up, median of 30 runs), C++/Emscripten WASM is `1.40×–1.51×` faster than V8 JS (`2.59–4.20 ms` vs `3.85–6.36 ms`), while JS is `1.42×–4.02×` faster on small/early-exit images (`128×128`, `256×256 dense`) due to V8 TurboFan speed and JS–WASM buffer/JSON marshaling overhead.
+The companion frontend includes a reproducible JS-vs-WASM box-counting benchmark (`npm run benchmark` in `fractalvision-frontend`; 10 warm-up runs, median of 30 alternating runs in Node `v24.13.0`). Using a shared `Float64Array` (`HEAPF64`) ABI (`13,114`-byte `.wasm`), C++/Emscripten WASM is `1.67×–1.90×` faster than V8 TypeScript on `1024×1024` fractal fixtures (`3.320–3.932 ms` vs `5.545–7.289 ms`) and `1.96×–2.00×` faster on small dense inputs (`128×128`, `256×256 dense`), while `128×128 (sparse)` is tied at `1.03×` (`0.052 ms` vs `0.054 ms`). See the [frontend benchmark report](https://github.com/M3hul-raj/fractalvision-frontend/blob/main/docs/BENCHMARK.md).
 
 ---
 

@@ -23,11 +23,11 @@ Every claim below is tied to a command you can re-run locally or in CI. Observed
 
 ## 3. Frontend Stack, Modules, Tests & WASM Benchmark
 - **Frontend stack (actual):** Next.js `16.2.7` (App Router), React `19.2.4`, TypeScript `^5` (strict), Tailwind CSS v4, D3.js `7.9`, Zustand `5`, jsPDF `4.2`, Emscripten C++ WASM (`6.0.0`).
-- **Frontend checks (`fractalvision-frontend/`):** `npm run lint`, `npm run typecheck`, `npm run test` (`9` Vitest tests across `3` files), `npm run build`.
+- **Frontend checks (`fractalvision-frontend/`):** `npm run lint`, `npm run typecheck`, `npm run test` (`12` Vitest tests across `4` files: `boxCountingJs`, `wasmConsistency`, `apiClient`, `smokeLive`), `npm run build`, `npm run smoke` (post-deploy live check).
 - **Interactive modules:** `6` interactive modules (`/lab`, `/compare`, `/explorer`, `/benchmarks`, `/coastline-paradox`, `/gallery`) across `9` total routes.
-- **WASM vs JS benchmark (`npm run benchmark` in `fractalvision-frontend/`):**
-  - `1024×1024` fractal fixtures: WASM is `1.40×–1.51×` faster (`2.59–4.20 ms` vs `3.85–6.36 ms`).
-  - Small/dense early-exit inputs (`128×128`, `256×256 dense`): JS is `1.42×–4.02×` faster because V8 TurboFan compiles tight `Uint8Array` loops efficiently while WASM pays `malloc` + `HEAPU8.set` + C++ JSON round-tripping + `JSON.parse`.
+- **WASM vs JS benchmark (`npm run benchmark` in `fractalvision-frontend/`, see [docs/BENCHMARK.md](https://github.com/M3hul-raj/fractalvision-frontend/blob/main/docs/BENCHMARK.md)):**
+  - `1024×1024` fractal fixtures: WASM is `1.67×–1.90×` faster (`3.320–3.932 ms` vs `5.545–7.289 ms`).
+  - Small/dense early-exit inputs: switching from JSON string marshaling (`142,163` B `.wasm`) to a reusable `Float64Array` (`HEAPF64`) ABI (`13,114` B `.wasm`) flipped `128×128 (dense)` to `1.96×` faster for WASM (`0.005 ms` vs `0.010 ms`) and `256×256 (dense)` to `2.00×` faster (`0.017 ms` vs `0.034 ms`), while `128×128 (sparse)` is tied at `1.03×` (`0.052 ms` vs `0.054 ms`).
 
 ## 4. "$0/month" Hosting Reality Check
 - **Fits free tiers on paper:** Vercel Hobby (non-commercial only), Cloud Run compute free tier (`180k vCPU-s`, `360k GiB-s`, `2M req/mo`), Supabase Free (`500 MB DB`, `1 GB storage`, `5 GB egress`, daily keep-alive avoids 7-day pause), cron-job.org Free.
