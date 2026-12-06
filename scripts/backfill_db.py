@@ -2,130 +2,198 @@
 """
 One-time script to backfill empty array columns in the Supabase 'specimens' table
 and update fractal_dimension/r_squared/intercept with freshly computed values
-if the delta is within an acceptable range (<= 0.05).
+when the delta is within --max-delta (default 0.05), unless --force is passed.
+
+Requires optional script dependencies: pip install -r requirements-scripts.txt
+Note: /api/v1/analyze defaults to 10 requests/minute, while there are 11 specimens.
+Raise ANALYSIS_RATE_LIMIT_PER_MINUTE locally or pass --delay when running all 11.
 
 Usage:
-    cd fractalvision-backend
-    .venv/Scripts/activate
-    python scripts/backfill_db.py
+    python scripts/backfill_db.py --source-dir /path/to/dissertation
 """
 
-import glob
+import argparse
 import os
+import sys
+import time
 from pathlib import Path
 
 import requests
 from dotenv import load_dotenv
 from supabase import create_client
 
-# Load env vars from .env (parent directory)
-load_dotenv(Path(__file__).parent.parent / ".env")
+DEFAULT_API_URL = "http://127.0.0.1:8000/api/v1/analyze"
+REQUEST_TIMEOUT_SECONDS = 30
 
-SUPABASE_URL = os.getenv("SUPABASE_URL", "").rstrip("/")
-if SUPABASE_URL.endswith("/rest/v1"):
-    SUPABASE_URL = SUPABASE_URL.replace("/rest/v1", "")
-SUPABASE_SERVICE_KEY = os.getenv("SUPABASE_SERVICE_KEY", "")
-
-API_URL = "http://127.0.0.1:8000/api/v1/analyze"
-
-# Dynamically find the dissertation folder (has a non-breaking space in the name)
-diss_dirs = glob.glob(r"D:\Dissertation*")
-if not diss_dirs:
-    print("ERROR: Dissertation folder not found on D: drive")
-    exit(1)
-DISS_DIR = diss_dirs[0]
-LEAVES = os.path.join(DISS_DIR, "Samples", "Leaves")
-COASTLINES = os.path.join(DISS_DIR, "Samples", "Coastlines")
-
-IMAGES = [
-    (os.path.join(LEAVES, "Akondo_S.jpg"), "spc_akondo"),
-    (os.path.join(LEAVES, "Guava_S.jpg"), "spc_guava"),
-    (os.path.join(LEAVES, "Lamiaceae.jpg"), "spc_lamiaceae"),
-    (os.path.join(LEAVES, "MAngo_S.jpg"), "spc_mango"),
-    (os.path.join(LEAVES, "Maple.jpg"), "spc_maple"),
-    (os.path.join(LEAVES, "Monoon Longifolium_S.jpg"), "spc_monoon"),
-    (os.path.join(LEAVES, "Peepal_S.jpg"), "spc_peepal"),
-    (os.path.join(COASTLINES, "coastline1.png"), "spc_coast1"),
-    (os.path.join(COASTLINES, "coastline3.png"), "spc_coast3"),
-    (os.path.join(COASTLINES, "coastline4.png"), "spc_coast4"),
-    (os.path.join(COASTLINES, "coastline5.png"), "spc_coast5"),
+SPECIMEN_FILES: list[tuple[str, str, str]] = [
+    ("Leaves", "Akondo_S.jpg", "spc_akondo"),
+    ("Leaves", "Guava_S.jpg", "spc_guava"),
+    ("Leaves", "Lamiaceae.jpg", "spc_lamiaceae"),
+    ("Leaves", "MAngo_S.jpg", "spc_mango"),
+    ("Leaves", "Maple.jpg", "spc_maple"),
+    ("Leaves", "Monoon Longifolium_S.jpg", "spc_monoon"),
+    ("Leaves", "Peepal_S.jpg", "spc_peepal"),
+    ("Coastlines", "coastline1.png", "spc_coast1"),
+    ("Coastlines", "coastline3.png", "spc_coast3"),
+    ("Coastlines", "coastline4.png", "spc_coast4"),
+    ("Coastlines", "coastline5.png", "spc_coast5"),
 ]
 
-def main():
-    print(f"Supabase URL: {SUPABASE_URL}")
-    print(f"API URL:      {API_URL}")
+
+def _content_type_for(path: Path) -> str:
+    ext = path.suffix.lower()
+    if ext in (".jpg", ".jpeg"):
+        return "image/jpeg"
+    if ext == ".webp":
+        return "image/webp"
+    return "image/png"
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Backfill Supabase specimen metrics from the local FastAPI /analyze endpoint."
+    )
+    parser.add_argument(
+        "--source-dir",
+        type=Path,
+        default=None,
+        help="Path to the dissertation folder containing Samples/{Leaves,Coastlines} "
+        "(defaults to DISSERTATION_DIR env var).",
+    )
+    parser.add_argument(
+        "--api-url",
+        default=DEFAULT_API_URL,
+        help=f"Analyze endpoint URL (default: {DEFAULT_API_URL}).",
+    )
+    parser.add_argument(
+        "--max-delta",
+        type=float,
+        default=0.05,
+        help="Maximum allowed |computed_D - stored_D| without --force (default: 0.05).",
+    )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Update rows even when |computed_D - stored_D| exceeds --max-delta.",
+    )
+    parser.add_argument(
+        "--delay",
+        type=float,
+        default=0.0,
+        help="Optional pause in seconds between API calls to stay under rate limits.",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    load_dotenv(Path(__file__).resolve().parent.parent / ".env")
+    args = parse_args(argv)
+
+    source_dir = args.source_dir or (
+        Path(os.getenv("DISSERTATION_DIR", "")) if os.getenv("DISSERTATION_DIR") else None
+    )
+    if source_dir is None or not source_dir.is_dir():
+        print(
+            "ERROR: Pass --source-dir pointing to the folder containing Samples/ "
+            "(or set DISSERTATION_DIR).",
+            file=sys.stderr,
+        )
+        return 1
+
+    supabase_url = os.getenv("SUPABASE_URL", "").rstrip("/")
+    if supabase_url.endswith("/rest/v1"):
+        supabase_url = supabase_url[: -len("/rest/v1")]
+    supabase_service_key = os.getenv("SUPABASE_SERVICE_KEY", "")
+    if not supabase_url or not supabase_service_key:
+        print("ERROR: SUPABASE_URL and SUPABASE_SERVICE_KEY must be set.", file=sys.stderr)
+        return 1
+
+    print(f"Supabase URL: {supabase_url}")
+    print(f"API URL:      {args.api_url}")
+    print(f"Source dir:   {source_dir}")
     print("-" * 60)
 
-    supabase = create_client(SUPABASE_URL, SUPABASE_SERVICE_KEY)
+    supabase = create_client(supabase_url, supabase_service_key)
 
     updated_count = 0
-    skipped_missing = 0
+    skipped_count = 0
 
-    for local_path, specimen_id in IMAGES:
-        # a. Check if file exists
-        if not os.path.isfile(local_path):
+    for idx, (subdir, filename, specimen_id) in enumerate(SPECIMEN_FILES):
+        local_path = source_dir / "Samples" / subdir / filename
+        if not local_path.is_file():
             print(f"[WARN] {specimen_id}: File not found, skipping. ({local_path})")
-            skipped_missing += 1
+            skipped_count += 1
             continue
 
+        if idx > 0 and args.delay > 0:
+            time.sleep(args.delay)
+
         try:
-            # b. Fetch currently stored 'fractal_dimension'
-            res = supabase.table("specimens").select("fractal_dimension").eq("id", specimen_id).execute()
+            res = (
+                supabase.table("specimens")
+                .select("fractal_dimension")
+                .eq("id", specimen_id)
+                .execute()
+            )
             if not res.data:
                 print(f"[WARN] {specimen_id}: Not found in database, skipping.")
-                skipped_missing += 1
+                skipped_count += 1
                 continue
 
             stored_d = res.data[0]["fractal_dimension"]
 
-            # c. POST the image to local backend
-            with open(local_path, "rb") as f:
+            with local_path.open("rb") as f:
                 response = requests.post(
-                    API_URL,
+                    args.api_url,
                     data={"analysis_mode": "full_mask", "threshold_method": "otsu"},
-                    files={"file": (os.path.basename(local_path), f, "image/jpeg")}
+                    files={"file": (local_path.name, f, _content_type_for(local_path))},
+                    timeout=REQUEST_TIMEOUT_SECONDS,
                 )
 
             if response.status_code != 200:
-                print(f"[FAIL] {specimen_id}: API request failed with status {response.status_code}. {response.text}")
+                print(
+                    f"[FAIL] {specimen_id}: API request failed with status "
+                    f"{response.status_code}. {response.text}"
+                )
                 continue
 
             data = response.json()["result"]
-
-            # d. Parse JSON response
             computed_d = data["fractal_dimension"]
-            box_sizes = data["box_sizes"]
-            box_counts = data["box_counts"]
-            log_inverse_sizes = data["log_inverse_sizes"]
-            log_counts = data["log_counts"]
-            r_squared = data["r_squared"]
-            intercept = data["intercept"]
-
-            # e. Compute delta
             delta = abs(computed_d - stored_d)
 
-            # f. Print comparison line
-            print(f"{specimen_id}: stored D={stored_d:.4f}, computed D={computed_d:.4f}, delta={delta:.4f}")
+            print(
+                f"{specimen_id}: stored D={stored_d:.4f}, "
+                f"computed D={computed_d:.4f}, delta={delta:.4f}"
+            )
 
-            # h. Run Supabase update
+            if delta > args.max_delta and not args.force:
+                print(
+                    f"  [SKIP] delta {delta:.4f} exceeds --max-delta {args.max_delta:.4f} "
+                    "(pass --force to overwrite)"
+                )
+                skipped_count += 1
+                continue
+
             update_data = {
-                "box_sizes": box_sizes,
-                "box_counts": box_counts,
-                "log_inverse_sizes": log_inverse_sizes,
-                "log_counts": log_counts,
+                "box_sizes": data["box_sizes"],
+                "box_counts": data["box_counts"],
+                "log_inverse_sizes": data["log_inverse_sizes"],
+                "log_counts": data["log_counts"],
                 "fractal_dimension": computed_d,
-                "r_squared": r_squared,
-                "intercept": intercept
+                "r_squared": data["r_squared"],
+                "intercept": data["intercept"],
             }
             supabase.table("specimens").update(update_data).eq("id", specimen_id).execute()
             print(f"  \033[92m[OK] Updated DB for {specimen_id}\033[0m")
             updated_count += 1
 
-        except Exception as e:
-            print(f"[ERROR] {specimen_id}: {e}")
+        except Exception as exc:
+            print(f"[ERROR] {specimen_id}: {exc}")
 
     print("-" * 60)
-    print(f"Summary: {updated_count} updated, {skipped_missing} skipped (missing)")
+    print(f"Summary: {updated_count} updated, {skipped_count} skipped")
+    return 0
+
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
