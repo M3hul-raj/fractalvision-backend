@@ -1,9 +1,5 @@
 -- 0002_seed_reference_data.sql
 -- Idempotent seed data for the 12 dissertation specimens and 5 standard mathematical fractals.
--- NOTE: These rows preserve the original pre-backfill dissertation baseline figures
--- (empty image_url and box_counts). Live Supabase production rows for the 11 specimens
--- with stored images were subsequently updated via scripts/backfill_db.py using outputs
--- from the current OpenCV/FastAPI pipeline.
 
 INSERT INTO specimens (
     id, name, category, fractal_dimension, r_squared, complexity_class,
