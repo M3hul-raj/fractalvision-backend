@@ -33,7 +33,7 @@ All endpoints are served under `/api/v1`:
 | Method | Endpoint | Description |
 |---|---|---|
 | `GET` | `/health` | Health check with uptime |
-| `POST` | `/analyze` | Analyze an uploaded JPEG/PNG/WEBP image and return $D$, $R^2$, CI, quality score, and sensitivity diagnostics |
+| `POST` | `/analyze` | Analyze an uploaded JPEG/PNG/WEBP image and return $D$, $R^2$, Student-$t$ 95% CI (`null` when $N \le 2$), quality score, and sensitivity diagnostics |
 | `GET` | `/fractals` | List the 5 standard mathematical fractals |
 | `POST` | `/fractals/{id}/generate` | Generate a mathematical fractal at $N$ iterations and compute its empirical $D$ |
 | `POST` | `/analyze/batch` | Unimplemented stub (returns HTTP `501`) |
@@ -96,6 +96,8 @@ Ordered SQL migrations live in `migrations/` (`0001_initial_schema.sql`, `0002_s
 DATABASE_URL=postgresql://fractalvision:fractalvision@localhost:5432/fractalvision python scripts/migrate.py
 ```
 
+**Seed vs. live Supabase gallery values:** `0002_seed_reference_data.sql` preserves the original printed B.Sc. dissertation baseline figures verbatim (Tables 5.1–5.2; 12 rows, `D` range `1.5061–1.9626`, `R²` range `0.9815–1.0000`, with empty `image_url` and `box_counts`). Do not edit applied migrations directly, as `migrate.py` enforces SHA-256 checksum immutability. In production Supabase, 11 of the 12 rows (all except `spc_coast2`, which has no image and retains `1.9141`) were subsequently backfilled via `scripts/backfill_db.py` with recomputed values from this API's pipeline (`D` range `1.3526–1.9946`, `R²` range `0.9962–1.0000`). Across those 11 specimens, the recomputed values differ from the printed dissertation by `MAE = 0.0455` (`MSD = +0.0135`, max `|ΔD| = 0.1535` on Maple; Coastline 4 `+0.1332`, Mango `+0.0889`) because the original dissertation script ran at native resolution with a single-origin grid and cropped bottom/right remainders, whereas this API resizes to max `1024 px`, pads bottom/right, and takes the minimum across `4×4 = 16` shifted grids.
+
 Optional one-off Supabase maintenance scripts (`scripts/upload_images.py`, `scripts/backfill_db.py`) use separate dependencies (`pip install -r requirements-scripts.txt`) and take `--source-dir` (or `DISSERTATION_DIR`).
 
 ---
@@ -104,7 +106,7 @@ Optional one-off Supabase maintenance scripts (`scripts/upload_images.py`, `scri
 
 ```bash
 ruff check .       # Lint check (0 errors)
-pytest tests/ -v   # 77 unit/API tests (+ 1 live Postgres migration test when DATABASE_URL is set = 78 total)
+pytest tests/ -v   # 81 unit/API tests (+ 1 live Postgres migration test when DATABASE_URL is set = 82 total)
 ```
 
 ---
@@ -118,7 +120,8 @@ The companion frontend includes a reproducible JS-vs-WASM box-counting benchmark
 ## Limitations
 
 - **Per-container in-memory rate limiting:** `slowapi` tracks request quotas in process memory, so limits are per Cloud Run instance rather than globally shared across scaled instances. `get_remote_address` keys on `request.client.host` (verify proxy-header behavior behind reverse proxies).
-- **Finite-resolution raster analysis:** Uploaded images are downscaled to max `1024 px` before box-counting; regression rejects degenerate masks with $D \notin [0.5, 2.1]$ or fewer than 2 valid scales (`422`).
+- **Finite-resolution raster analysis:** Uploaded images are downscaled to max `1024 px` before box-counting; regression rejects degenerate masks with $D \notin [0.5, 2.1]$ or fewer than 2 valid scales (`422`). 95% confidence intervals use exact Student-$t$ critical values (`scipy.stats.t.ppf(0.975, N - 2)`) and return `null` (along with `standard_error: null`) when $N \le 2$.
+- **Shifted-grid edge cropping (kept for gallery consistency):** On `/analyze`, `box_count_with_offsets()` evaluates a `4×4 = 16` offset grid (`0, 0.25, 0.5, 0.75` per axis) and takes the minimum box count, slicing `binary[start_y:, start_x:]` rather than zero-padding the top/left edges. For patterns touching the top/left border this drops pixels at coarse scales and biases $D$ upward — e.g., a solid filled `800×600` rectangle (true Euclidean $D = 2.0$) yields `D = 2.0523` with edge cropping vs `1.9505` with zero-padding (and across the 5 `1024×1024` fractal fixtures, MAE vs. theory is `0.0510` cropped vs `0.0353` zero-padded). This behavior is intentionally kept unchanged so `/analyze` matches the backfilled gallery dataset; `/fractals/{id}/generate` uses a single-origin grid (`offsets=None`).
 - **Batch endpoint unimplemented:** `POST /api/v1/analyze/batch` is intentionally disabled, rejects without parsing multipart payloads, is rate-limited, and returns HTTP `501`.
 - **Container image size vs Cloud Run / Artifact Registry free tier:** A prior local `python:3.11-slim` + `opencv-python-headless` + `scipy` Docker image measured `847 MB`, which exceeds Google Artifact Registry's `0.5 GB` billing-account free storage tier unless older revisions are pruned or a paid tier covers storage (~`$0.10/GB-month`). Re-measure after removing script/test-only dependencies from `requirements.txt`.
 
