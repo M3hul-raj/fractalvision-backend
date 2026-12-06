@@ -36,7 +36,7 @@ def otsu_threshold(grayscale: np.ndarray) -> tuple[int, np.ndarray]:
 
 
 def manual_threshold(
-    grayscale: np.ndarray, threshold: int, invert: bool = False
+    grayscale: np.ndarray, threshold: int
 ) -> tuple[np.ndarray, int]:
     """Apply manual thresholding. Returns (binary_image, threshold_value)."""
     _, binary = cv2.threshold(grayscale, threshold, 255, cv2.THRESH_BINARY_INV)

@@ -1,6 +1,7 @@
 """Standard fractal generators — Cantor Set, Koch Curve, Sierpiński Triangle/Carpet."""
 
 import math
+from collections.abc import Callable
 
 import cv2
 import numpy as np
@@ -283,7 +284,7 @@ def generate_sierpinski_carpet(iterations: int, image_size: int) -> np.ndarray:
 # Dispatch
 # --------------------------------------------------------------------------- #
 
-FRACTAL_DISPATCH: dict[str, callable] = {  # type: ignore[type-arg]
+FRACTAL_DISPATCH: dict[str, Callable[[int, int], np.ndarray]] = {
     "cantor_set": generate_cantor_set,
     "koch_curve": generate_koch_curve,
     "koch_snowflake": generate_koch_snowflake,
