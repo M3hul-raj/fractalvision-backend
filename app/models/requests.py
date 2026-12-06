@@ -1,6 +1,6 @@
 """Pydantic request models for FractalVision Lab API."""
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from app.models.enums import AnalysisMode, ThresholdMethod
 
@@ -32,3 +32,18 @@ class GenerateFractalRequest(BaseModel):
         default=None,
         description="Custom box sizes (powers of 2). Auto-selected if not provided.",
     )
+
+    @model_validator(mode="after")
+    def validate_box_sizes(self) -> "GenerateFractalRequest":
+        """Ensure optional custom box sizes are bounded, distinct, and valid for regression."""
+        if self.box_sizes is None:
+            return self
+        if not (2 <= len(self.box_sizes) <= 32):
+            raise ValueError("box_sizes must contain between 2 and 32 values.")
+        if any(size < 2 or size > self.image_size for size in self.box_sizes):
+            raise ValueError(
+                f"Each box_size must be between 2 and image_size ({self.image_size})."
+            )
+        if len(set(self.box_sizes)) != len(self.box_sizes):
+            raise ValueError("box_sizes must not contain duplicate values.")
+        return self
