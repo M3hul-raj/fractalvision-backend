@@ -2,6 +2,8 @@ import numpy as np
 
 from app.core.image_processing import (
     adaptive_threshold,
+    apply_denoise,
+    apply_gaussian_blur,
     manual_threshold,
     mode_boundary,
     mode_texture,
@@ -64,3 +66,25 @@ def test_resize_if_needed():
     assert resized.shape[:2] == (100, 150)
     not_resized = resize_if_needed(img, 500)
     assert not_resized.shape == img.shape
+
+
+def test_apply_gaussian_blur():
+    gray = np.zeros((32, 32), dtype=np.uint8)
+    gray[16, 16] = 255
+    assert np.array_equal(apply_gaussian_blur(gray, 0), gray)
+    blurred = apply_gaussian_blur(gray, 2)
+    assert blurred.shape == gray.shape
+    assert blurred[16, 16] < 255
+    assert blurred[15, 16] > 0
+
+
+def test_apply_denoise():
+    rng = np.random.default_rng(0)
+    gray = np.full((32, 32), 128, dtype=np.uint8)
+    noisy = np.clip(gray.astype(np.int16) + rng.integers(-15, 16, gray.shape), 0, 255).astype(
+        np.uint8
+    )
+    denoised = apply_denoise(noisy)
+    assert denoised.shape == noisy.shape
+    assert denoised.dtype == np.uint8
+    assert np.std(denoised) <= np.std(noisy)
