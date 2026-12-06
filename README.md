@@ -1,10 +1,11 @@
 # FractalVision Lab — Backend API
 
 [![Live API](https://img.shields.io/badge/API-Live-brightgreen?logo=googlecloud&logoColor=white)](https://fractalvision-backend-43382945646.us-central1.run.app/api/v1/health)
+[![Python CI](https://github.com/M3hul-raj/fractalvision-backend/actions/workflows/tests.yml/badge.svg)](https://github.com/M3hul-raj/fractalvision-backend/actions/workflows/tests.yml)
 [![FastAPI](https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![Python](https://img.shields.io/badge/Python-3.11%20%7C%203.14-3776AB?logo=python&logoColor=ffdd54)](https://www.python.org/)
 
-FastAPI + OpenCV scientific compute API for box-counting fractal dimension analysis, statistical reliability diagnostics, and mathematical fractal generation.
+Stateless FastAPI + OpenCV scientific compute API for box-counting (Minkowski–Bouligand) fractal dimension analysis, statistical reliability diagnostics, and mathematical fractal generation. Built to turn an academic dissertation comparing leaf venation and coastline complexity into a reproducible, hardened web service.
 
 - **Live API:** [https://fractalvision-backend-43382945646.us-central1.run.app](https://fractalvision-backend-43382945646.us-central1.run.app)
 - **OpenAPI Docs:** [https://fractalvision-backend-43382945646.us-central1.run.app/docs](https://fractalvision-backend-43382945646.us-central1.run.app/docs)
@@ -39,15 +40,30 @@ All endpoints are served under `/api/v1`:
 
 ### Untrusted Upload & Security Controls
 
-- **Streaming byte-size limit (`413`):** `read_upload_limited()` reads uploads in 64 KiB chunks and aborts immediately past `MAX_UPLOAD_SIZE_MB` (default `10 MB`) without buffering oversized payloads.
+- **Bounded upload read (`413`):** `read_upload_limited()` reads the parsed `UploadFile` in 64 KiB chunks and aborts past `MAX_UPLOAD_SIZE_MB` (default `10 MB`) before decoding. Because FastAPI/Starlette parses and spools multipart form bodies via `python-multipart` prior to invoking route handlers, oversized HTTP bodies are still buffered up to the host transport limit (e.g., Cloud Run's HTTP/1.1 request cap) unless rejected earlier by ASGI middleware or a reverse proxy.
 - **Format verified by bytes, not extension/MIME (`415` / `400`):** Magic bytes (`PNG`, `JPEG`, `WEBP`) are verified and decoded via `cv2.imdecode`; disguised SVG/HTML/BMP/text payloads or corrupt images fail with clean 4xx responses (`415`/`400`), never `500`.
 - **Decompression bomb protection (`413`):** PNG (`IHDR`), JPEG (`SOF`), and WEBP (`VP8`/`VP8L`/`VP8X`) headers are parsed *before* `cv2.imdecode()` to enforce `MAX_IMAGE_DIMENSION` (default `4096 px`) and `MAX_IMAGE_PIXELS` (default `16,777,216 px`).
-- **Non-blocking execution & timeouts (`408` / `504`):** CPU-bound OpenCV/SciPy work runs in a worker thread via `anyio.to_thread.run_sync` wrapped in `asyncio.wait_for` (`UPLOAD_READ_TIMEOUT_SECONDS=10s`, `ANALYSIS_TIMEOUT_SECONDS=15s`).
+- **Non-blocking execution & timeouts (`408` / `504`):** CPU-bound OpenCV/SciPy work runs in a worker thread via `anyio.to_thread.run_sync` wrapped in `asyncio.wait_for` (`UPLOAD_READ_TIMEOUT_SECONDS=10s`, `ANALYSIS_TIMEOUT_SECONDS=15s`). Note that `wait_for` cancels awaiting the task and returns `504` promptly, though Python/OpenCV worker threads run to completion.
 - **Strict CORS:** Restricted to `ALLOWED_ORIGINS` (production Vercel frontend + localhost dev), `allow_credentials=False`, `GET`/`POST`/`OPTIONS` only, and wildcard `*` rejected at config validation.
+- **Configurable rate limiting (`429`):** Compute endpoints (`/analyze`, `/fractals/{id}/generate`, `/analyze/batch`) enforce `ANALYSIS_RATE_LIMIT_PER_MINUTE` (default `10/minute`) per instance via `slowapi`.
+- **Validated custom scales (`422`):** `POST /api/v1/fractals/{id}/generate` rejects non-positive, duplicate, out-of-bounds (`> image_size`), or excessive (`> 32`) custom `box_sizes` before box-counting.
+
+### Quick `curl` Example
+
+```bash
+curl -s http://localhost:8000/api/v1/health
+# {"status":"healthy","version":"1.0.0","uptime_seconds":12.34}
+
+curl -s -X POST http://localhost:8000/api/v1/fractals/koch_curve/generate \
+  -H "Content-Type: application/json" \
+  -d '{"iterations": 4, "image_size": 512}'
+```
 
 ---
 
 ## How to Run Locally
+
+The FastAPI application itself is **stateless** and does not require a database to run `/analyze` or `/fractals`. PostgreSQL and `migrations/` exist to keep the reference gallery schema (served directly by Supabase to the frontend in production) version-controlled and verifiable in local dev and CI.
 
 ### Option 1: Docker Compose (Recommended — Backend + Postgres + Migrations)
 
@@ -72,7 +88,7 @@ cp .env.example .env
 uvicorn app.main:app --reload --port 8000
 ```
 
-### Database Migrations (Local / CI PostgreSQL)
+### Database Migrations & Maintenance Scripts (Local / CI PostgreSQL)
 
 Ordered SQL migrations live in `migrations/` (`0001_initial_schema.sql`, `0002_seed_reference_data.sql`) and are tracked with SHA-256 checksums in `schema_migrations`:
 
@@ -80,13 +96,15 @@ Ordered SQL migrations live in `migrations/` (`0001_initial_schema.sql`, `0002_s
 DATABASE_URL=postgresql://fractalvision:fractalvision@localhost:5432/fractalvision python scripts/migrate.py
 ```
 
+Optional one-off Supabase maintenance scripts (`scripts/upload_images.py`, `scripts/backfill_db.py`) use separate dependencies (`pip install -r requirements-scripts.txt`) and take `--source-dir` (or `DISSERTATION_DIR`).
+
 ---
 
 ## Test & Lint Commands
 
 ```bash
 ruff check .       # Lint check (0 errors)
-pytest tests/ -v   # 51 unit/API tests (+ 1 live Postgres migration test when DATABASE_URL is set = 52 total)
+pytest tests/ -v   # 77 unit/API tests (+ 1 live Postgres migration test when DATABASE_URL is set = 78 total)
 ```
 
 ---
@@ -99,7 +117,13 @@ The companion frontend includes a reproducible JS-vs-WASM box-counting benchmark
 
 ## Limitations
 
-- **Per-container in-memory rate limiting:** `slowapi` tracks request quotas in process memory, so limits are per Cloud Run instance rather than globally shared across scaled instances.
+- **Per-container in-memory rate limiting:** `slowapi` tracks request quotas in process memory, so limits are per Cloud Run instance rather than globally shared across scaled instances. `get_remote_address` keys on `request.client.host` (verify proxy-header behavior behind reverse proxies).
 - **Finite-resolution raster analysis:** Uploaded images are downscaled to max `1024 px` before box-counting; regression rejects degenerate masks with $D \notin [0.5, 2.1]$ or fewer than 2 valid scales (`422`).
-- **Batch endpoint unimplemented:** `POST /api/v1/analyze/batch` is intentionally disabled and returns HTTP `501`.
-- **Container image size vs Cloud Run / Artifact Registry free tier:** The local `python:3.11-slim` + `opencv-python-headless` + `scipy` Docker image measures `847 MB`, which exceeds Google Artifact Registry's `0.5 GB` billing-account free storage tier unless older revisions are pruned or a paid tier covers storage (~`$0.10/GB-month`).
+- **Batch endpoint unimplemented:** `POST /api/v1/analyze/batch` is intentionally disabled, rejects without parsing multipart payloads, is rate-limited, and returns HTTP `501`.
+- **Container image size vs Cloud Run / Artifact Registry free tier:** A prior local `python:3.11-slim` + `opencv-python-headless` + `scipy` Docker image measured `847 MB`, which exceeds Google Artifact Registry's `0.5 GB` billing-account free storage tier unless older revisions are pruned or a paid tier covers storage (~`$0.10/GB-month`). Re-measure after removing script/test-only dependencies from `requirements.txt`.
+
+---
+
+## License
+
+MIT — see [LICENSE](LICENSE).
