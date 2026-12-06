@@ -405,3 +405,24 @@ def test_settings_ignores_extra_env_example_keys() -> None:
     app = create_app(loaded)
     with TestClient(app) as tc:
         assert tc.get("/api/v1/health").status_code == 200
+
+
+def test_analyze_two_scale_image_returns_null_ci_valid_json(client: TestClient) -> None:
+    """A 32x32 image produces 2 scales ([4, 8], df=0) and returns valid JSON with null CI."""
+    import cv2
+    import numpy as np
+
+    img = np.full((32, 32, 3), 255, dtype=np.uint8)
+    img[8:24, 8:24] = 0  # 16 boxes at size 4, 4 boxes at size 8 -> D = 2.0
+    ok, buf = cv2.imencode(".png", img)
+    assert ok
+    resp = client.post(
+        "/api/v1/analyze",
+        files={"file": ("small32.png", buf.tobytes(), "image/png")},
+        data={"grid_offsets": "0"},
+    )
+    assert resp.status_code == 200
+    result = resp.json()["result"]
+    assert result["box_sizes"] == [4, 8]
+    assert result["confidence_interval"] is None
+    assert result["standard_error"] is None

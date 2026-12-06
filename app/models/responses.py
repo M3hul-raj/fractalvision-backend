@@ -38,7 +38,7 @@ class AnalysisResultData(BaseModel):
     fractal_dimension: float
     r_squared: float
     intercept: float
-    standard_error: float = 0.0
+    standard_error: float | None = None
     confidence_interval: list[float] | None = None
     box_sizes: list[int]
     box_counts: list[int]
