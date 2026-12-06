@@ -1,0 +1,5 @@
+# Optional dependencies for local one-off Supabase maintenance scripts
+# (scripts/backfill_db.py and scripts/upload_images.py).
+supabase>=2.10,<3.0
+requests>=2.32,<3.0
+python-dotenv>=1.0,<2.0

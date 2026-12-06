@@ -5,11 +5,15 @@ venv
 __pycache__
 *.py[cod]
 .pytest_cache
+.ruff_cache
 .env
 .env.*
 scratch
+docs
 tests
+docker-compose.yml
 README.md
 LICENSE
 pyproject.toml
 requirements-dev.txt
+requirements-scripts.txt
