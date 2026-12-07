@@ -15,15 +15,11 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    SUPABASE_URL: str = ""
-    SUPABASE_SERVICE_KEY: str = ""
-    DATABASE_URL: str = ""
     ALLOWED_ORIGINS: str = (
         "https://fractalvision-frontend.vercel.app,"
         "http://localhost:3000,"
         "http://127.0.0.1:3000"
     )
-    RATE_LIMIT_PER_MINUTE: int = 60
     ANALYSIS_RATE_LIMIT_PER_MINUTE: int = 10
     MAX_UPLOAD_SIZE_MB: int = 10
     MAX_IMAGE_DIMENSION: int = 4096

@@ -8,7 +8,7 @@ import anyio
 import numpy as np
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 
-from app.api.deps import limiter
+from app.api.deps import get_analysis_rate_limit, limiter
 from app.config import Settings, get_settings
 from app.core import box_counting, image_processing, regression
 from app.core.image_processing import apply_denoise, apply_gaussian_blur
@@ -212,7 +212,9 @@ def _run_analysis_pipeline(
 
     sensitivity_data = None
     if run_sensitivity and analysis_mode == AnalysisMode.FULL_MASK.value:
-        sens_result = run_threshold_sensitivity(grayscale, thresh_val, box_sizes_used)
+        sens_result = run_threshold_sensitivity(
+            grayscale, thresh_val, box_sizes_used, invert=invert
+        )
         if sens_result is not None:
             sensitivity_data = SensitivityResult(**sens_result)
 
@@ -271,7 +273,7 @@ def _run_analysis_pipeline(
 
 
 @router.post("/analyze", response_model=AnalyzeResponse)
-@limiter.limit("10/minute")
+@limiter.limit(get_analysis_rate_limit)
 async def analyze_image(
     request: Request,
     settings: Annotated[Settings, Depends(get_settings)],
@@ -346,12 +348,8 @@ async def analyze_image(
 
 
 @router.post("/analyze/batch", response_model=BatchAnalyzeResponse)
-async def analyze_batch(
-    request: Request,
-    files: list[UploadFile] = File(..., description="Multiple image files (max 10)"),
-    analysis_mode: str = Form("full_mask"),
-    threshold_method: str = Form("otsu"),
-) -> BatchAnalyzeResponse:
-    """Batch-analyze multiple images with the same settings."""
-    _ = (request, files, analysis_mode, threshold_method)
+@limiter.limit(get_analysis_rate_limit)
+async def analyze_batch(request: Request) -> BatchAnalyzeResponse:
+    """Batch-analyze multiple images with the same settings (not implemented)."""
+    _ = request
     raise HTTPException(status_code=501, detail="Batch analysis is not implemented.")

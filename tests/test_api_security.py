@@ -273,3 +273,156 @@ def test_analyze_batch_returns_501(client: TestClient) -> None:
         files={"files": ("ok.png", png_bytes, "image/png")},
     )
     assert resp.status_code == 501
+
+
+def test_analyze_batch_does_not_buffer_request_body(test_settings: Settings) -> None:
+    """Batch stub rejects with 501 before reading multipart upload bytes off ASGI receive."""
+    app = create_app(test_settings)
+    app.dependency_overrides[get_settings] = lambda: test_settings
+    receive_calls = 0
+    status_code = None
+
+    async def _run() -> None:
+        nonlocal receive_calls, status_code
+
+        async def receive():
+            nonlocal receive_calls
+            receive_calls += 1
+            return {"type": "http.request", "body": b"x" * 1024, "more_body": False}
+
+        async def send(msg):
+            nonlocal status_code
+            if msg["type"] == "http.response.start":
+                status_code = msg["status"]
+
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "http",
+            "path": "/api/v1/analyze/batch",
+            "raw_path": b"/api/v1/analyze/batch",
+            "query_string": b"",
+            "headers": [
+                (b"host", b"testserver"),
+                (b"content-type", b"multipart/form-data; boundary=----TestBound"),
+            ],
+            "client": ("127.0.0.1", 12345),
+            "server": ("testserver", 80),
+        }
+        await app(scope, receive, send)
+
+    asyncio.run(_run())
+    assert status_code == 501
+    assert receive_calls == 0
+
+
+@pytest.mark.parametrize(
+    "fractal_id,iterations",
+    [
+        ("cantor_set", 4),
+        ("koch_curve", 3),
+        ("koch_snowflake", 3),
+        ("sierpinski_triangle", 4),
+        ("sierpinski_carpet", 3),
+    ],
+)
+def test_generate_all_standard_fractals(
+    client: TestClient, fractal_id: str, iterations: int
+) -> None:
+    """All 5 fractal generators return valid dimensions (single-origin grid, no offsets)."""
+    resp = client.post(
+        f"/api/v1/fractals/{fractal_id}/generate",
+        json={"iterations": iterations, "image_size": 128},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["fractal_id"] == fractal_id
+    assert 0.5 <= body["computed_dimension"] <= 2.1
+    assert 0.0 <= body["r_squared"] <= 1.0
+    assert len(body["image_base64"]) > 0
+
+
+def test_generate_unknown_fractal_returns_404(client: TestClient) -> None:
+    """Unknown fractal ID returns HTTP 404."""
+    resp = client.post(
+        "/api/v1/fractals/mandelbrot/generate",
+        json={"iterations": 3, "image_size": 128},
+    )
+    assert resp.status_code == 404
+
+
+@pytest.mark.parametrize(
+    "bad_box_sizes",
+    [
+        [0],
+        [4],
+        [-4, 8],
+        [4, 4],
+        [200, 400],
+        [1_000_000, 2_000_000],
+        list(range(2, 40)),
+    ],
+)
+def test_generate_rejects_invalid_box_sizes_with_422(
+    client: TestClient, bad_box_sizes: list[int]
+) -> None:
+    """Invalid custom box_sizes fail request validation cleanly with 422, never 500."""
+    resp = client.post(
+        "/api/v1/fractals/cantor_set/generate",
+        json={"iterations": 3, "image_size": 128, "box_sizes": bad_box_sizes},
+    )
+    assert resp.status_code == 422
+
+
+def test_analysis_rate_limit_respects_config_and_returns_429(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ANALYSIS_RATE_LIMIT_PER_MINUTE dynamically governs slowapi and triggers HTTP 429."""
+    monkeypatch.setenv("ANALYSIS_RATE_LIMIT_PER_MINUTE", "2")
+    get_settings.cache_clear()
+    try:
+        app = create_app()
+        with TestClient(app) as tc:
+            r1 = tc.post("/api/v1/analyze/batch")
+            r2 = tc.post("/api/v1/analyze/batch")
+            r3 = tc.post("/api/v1/analyze/batch")
+        assert r1.status_code == 501
+        assert r2.status_code == 501
+        assert r3.status_code == 429
+    finally:
+        get_settings.cache_clear()
+
+
+def test_settings_ignores_extra_env_example_keys() -> None:
+    """Script-only and unknown env keys in .env.example never crash Settings or app startup."""
+    from pathlib import Path
+
+    env_example = Path(__file__).resolve().parent.parent / ".env.example"
+    loaded = Settings(_env_file=env_example)
+    assert loaded.ANALYSIS_RATE_LIMIT_PER_MINUTE == 10
+    app = create_app(loaded)
+    with TestClient(app) as tc:
+        assert tc.get("/api/v1/health").status_code == 200
+
+
+def test_analyze_two_scale_image_returns_null_ci_valid_json(client: TestClient) -> None:
+    """A 32x32 image produces 2 scales ([4, 8], df=0) and returns valid JSON with null CI."""
+    import cv2
+    import numpy as np
+
+    img = np.full((32, 32, 3), 255, dtype=np.uint8)
+    img[8:24, 8:24] = 0  # 16 boxes at size 4, 4 boxes at size 8 -> D = 2.0
+    ok, buf = cv2.imencode(".png", img)
+    assert ok
+    resp = client.post(
+        "/api/v1/analyze",
+        files={"file": ("small32.png", buf.tobytes(), "image/png")},
+        data={"grid_offsets": "0"},
+    )
+    assert resp.status_code == 200
+    result = resp.json()["result"]
+    assert result["box_sizes"] == [4, 8]
+    assert result["confidence_interval"] is None
+    assert result["standard_error"] is None

@@ -12,6 +12,7 @@ def run_threshold_sensitivity(
     grayscale_image: np.ndarray,
     computed_threshold: int | None,
     base_box_sizes: list[int],
+    invert: bool = False,
 ) -> dict | None:
     """Test how D changes across threshold variations around the computed threshold.
 
@@ -36,12 +37,16 @@ def run_threshold_sensitivity(
     for tv in test_thresholds:
         try:
             binary, _ = manual_threshold(grayscale_image, tv)
+            if invert:
+                binary = 255 - binary
             bc_result = run_box_counting(binary, width, height, base_box_sizes)
             counts = bc_result["box_counts"]
+            if any(c <= 0 for c in counts):
+                raise ValueError("No foreground pixels at one or more scales.")
             x, y = compute_log_values(base_box_sizes, counts)
             reg_result = linear_regression(x, y)
             dimensions.append(float(reg_result["slope"]))
-        except (ValueError, Exception):
+        except ValueError:
             dimensions.append(None)
 
     # Compute std_deviation over non-None D values
@@ -93,10 +98,12 @@ def run_rotation_sensitivity(
                 )
             bc_result = run_box_counting(rotated, width, height, box_sizes)
             counts = bc_result["box_counts"]
+            if any(c <= 0 for c in counts):
+                raise ValueError("No foreground pixels at one or more scales.")
             x, y = compute_log_values(box_sizes, counts)
             reg_result = linear_regression(x, y)
             dimensions.append(float(reg_result["slope"]))
-        except (ValueError, Exception):
+        except ValueError:
             dimensions.append(None)
 
     valid_dims = [d for d in dimensions if d is not None]

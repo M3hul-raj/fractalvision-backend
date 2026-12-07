@@ -27,17 +27,29 @@ def linear_regression(
     fitted_values = slope * x + intercept
     residuals = y - fitted_values
 
-    ci_low = slope - 1.96 * stderr
-    ci_high = slope + 1.96 * stderr
+    df = len(x) - 2
+    if df > 0 and math.isfinite(stderr):
+        t_crit = float(stats.t.ppf(0.975, df))
+        margin = t_crit * float(stderr)
+        standard_error: float | None = float(stderr)
+        confidence_interval: list[float] | None = [
+            float(slope - margin),
+            float(slope + margin),
+        ]
+    else:
+        # With N <= 2 scales (df <= 0), slope SE and t-interval are undefined
+        # (SciPy >= 1.18 yields stderr=inf, which is not valid JSON).
+        standard_error = None
+        confidence_interval = None
 
     return {
         "slope": float(slope),
         "intercept": float(intercept),
         "r_squared": float(r_squared),
-        "standard_error": float(stderr),
-        "confidence_interval": [float(ci_low), float(ci_high)],
+        "standard_error": standard_error,
+        "confidence_interval": confidence_interval,
         "fitted_values": fitted_values.tolist(),
-        "residuals": residuals.tolist()
+        "residuals": residuals.tolist(),
     }
 
 
@@ -52,14 +64,25 @@ def compute_confidence_interval(
     slope: float,
     standard_error: float,
     confidence: float = 0.95,
-) -> tuple[float, float]:
-    """Compute confidence interval for the slope (fractal dimension).
+    df: int | None = None,
+) -> tuple[float, float] | None:
+    """Compute a confidence interval for the slope (fractal dimension).
 
-    Uses z=1.96 for 95% confidence (large-sample approximation).
+    Uses Student's t critical value when *df* (``N - 2``) is provided (returning
+    ``None`` for ``df <= 0`` or non-finite *standard_error*), and falls back to
+    the asymptotic normal quantile only when *df* is omitted.
     """
-    z = 1.96 if confidence == 0.95 else stats.norm.ppf((1 + confidence) / 2)
-    margin = z * standard_error
-    return (slope - margin, slope + margin)
+    if not math.isfinite(standard_error):
+        return None
+    alpha_tail = (1.0 + confidence) / 2.0
+    if df is not None:
+        if df <= 0:
+            return None
+        crit = float(stats.t.ppf(alpha_tail, df))
+    else:
+        crit = float(stats.norm.ppf(alpha_tail))
+    margin = crit * standard_error
+    return (float(slope - margin), float(slope + margin))
 
 
 def compute_log_values(

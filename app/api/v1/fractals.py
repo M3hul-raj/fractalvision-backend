@@ -8,7 +8,7 @@ import anyio
 import numpy as np
 from fastapi import APIRouter, Depends, HTTPException, Request
 
-from app.api.deps import limiter
+from app.api.deps import get_analysis_rate_limit, limiter
 from app.config import Settings, get_settings
 from app.core.box_counting import auto_select_box_sizes, run_box_counting
 from app.core.fractal_generators import (
@@ -85,7 +85,7 @@ def _generate_and_analyze(
 
 
 @router.post("/fractals/{fractal_id}/generate", response_model=GenerateFractalResponse)
-@limiter.limit("10/minute")
+@limiter.limit(get_analysis_rate_limit)
 async def generate_fractal_endpoint(
     request: Request,
     fractal_id: str,

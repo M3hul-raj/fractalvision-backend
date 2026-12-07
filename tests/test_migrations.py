@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from urllib.parse import urlparse
 
 import psycopg
 import pytest
@@ -34,6 +35,15 @@ def test_migrations_apply_and_are_idempotent_against_postgres(tmp_path: Path) ->
     database_url = os.getenv("DATABASE_URL", "").strip()
     if not database_url:
         pytest.skip("DATABASE_URL not set; skipping live PostgreSQL migration test")
+
+    host = (urlparse(database_url).hostname or "").lower()
+    if host not in {"localhost", "127.0.0.1", "postgres", "db"} and os.getenv(
+        "ALLOW_REMOTE_TEST_DB"
+    ) != "1":
+        pytest.fail(
+            f"Refusing destructive DROP TABLE migration test against non-local host {host!r}. "
+            "Set ALLOW_REMOTE_TEST_DB=1 to override."
+        )
 
     # Reset public schema tables cleanly for a deterministic local/CI test run
     with psycopg.connect(database_url) as conn:
